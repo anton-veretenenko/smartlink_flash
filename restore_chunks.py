@@ -17,6 +17,7 @@ write_flash читает каждый 4 КиБ блок и пишет тольк
 Скрипт вызывает sudo (пароль спросит один раз на запуск).
 """
 import argparse
+import fcntl
 import glob
 import os
 import subprocess
@@ -27,6 +28,9 @@ TOOL = (os.environ.get("SMTLINK_DUMP")
         or os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "smtlink_dump"))
 USB_ID = "301a:2800"
+
+# Linux USBDEVFS_RESET = _IO('U', 20).
+USBDEVFS_RESET = 0x5514
 
 
 def tool_base(no_sudo=False):
@@ -82,8 +86,45 @@ def wait_for_replug():
     return wait_usb(120)
 
 
+def find_usb_devnode():
+    """Путь /dev/bus/usb/BBB/DDD для найденного sysfs-устройства 301a:2800."""
+    d = find_usb_sysfs()
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, "busnum")) as f:
+            bus = int(f.read().strip())
+        with open(os.path.join(d, "devnum")) as f:
+            dev = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    return f"/dev/bus/usb/{bus:03d}/{dev:03d}"
+
+
+def usbdevfs_reset():
+    """Сбросить USB-порт/устройство через USBDEVFS_RESET (без replug)."""
+    node = find_usb_devnode()
+    if not node or not os.path.exists(node):
+        return False
+    fd = None
+    try:
+        fd = os.open(node, os.O_RDWR)
+        fcntl.ioctl(fd, USBDEVFS_RESET)
+        return True
+    except OSError as e:
+        print(f"  USBDEVFS_RESET {node}: {e}", file=sys.stderr)
+        return False
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def reset_usb():
-    """Форсировать переподключение через authorized 0/1."""
+    """Сбросить устройство: сначала USBDEVFS_RESET, затем authorized 0/1."""
+    if usbdevfs_reset():
+        print("  USB reset через USBDEVFS_RESET", file=sys.stderr)
+        time.sleep(1)
+        return wait_usb(15)
     d = find_usb_sysfs()
     if not d:
         return False
